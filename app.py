@@ -3,7 +3,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 import json, os, pathlib, queue, threading, time, random, re, urllib.request, sys, ctypes, hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-VERSION="0.3.0"
+VERSION="0.4.0"
 REPO="alfiecoleman69420-ui/BrawlChaos"
 HOME=pathlib.Path(os.getenv("LOCALAPPDATA",str(pathlib.Path.home())))/"BrawlChaos"
 HOME.mkdir(exist_ok=True)
@@ -11,7 +11,7 @@ FILE=HOME/"settings.json"
 DEFAULT=[dict(enabled=True,event="Gift",match="Rose",count=1,action="Change legend",player=1,macro=""),dict(enabled=True,event="Like",match="",count=100,action="Add CPU",player=0,macro="")]
 try: config=json.loads(FILE.read_text())
 except Exception: config={"rules":DEFAULT,"presets":{},"username":"","repo":""}
-events=queue.Queue(); pending=[]; progress={}; snapshot=[]; seen=set(); client=None; generation=0
+events=queue.Queue(); pending=[]; progress={}; snapshot=[]; seen=set(); client=None; generation=0; guard=None; busy=False; armed=False
 def save():
     config["username"]=username.get(); config["repo"]=repo.get()
     FILE.write_text(json.dumps(config,indent=2))
@@ -120,6 +120,58 @@ def parse_macro(s):
         else: raise ValueError("Invalid menu sequence: "+part)
     if len(out)>30: raise ValueError("Maximum 30 steps")
     return out
+def game_focused():
+    u=ctypes.windll.user32; b=ctypes.create_unicode_buffer(256); u.GetWindowTextW(u.GetForegroundWindow(),b,256)
+    return b.value.strip().lower()=="brawlhalla"
+def screen():
+    import pyautogui as p
+    return p.screenshot()
+def title_mask(img):
+    # Match the bright lettering of the calibrated Couch Party header, not the moving background.
+    return tuple(1 if min(img.getpixel((x,y))[:3])>170 else 0 for y in range(99,135,2) for x in range(790,1050,2))
+def click_game(x,y):
+    if not game_focused(): raise RuntimeError("Game lost focus")
+    u=ctypes.windll.user32; u.SetCursorPos(x,y); u.mouse_event(2,0,0,0,0); time.sleep(.08); u.mouse_event(4,0,0,0,0)
+def arm():
+    if not messagebox.askyesno("Arm offline lobby automation","Open Brawlhalla Offline Play > Couch Party at 1536x864. This only works on the lobby screen. Click Yes, then focus the game within 3 seconds."): return
+    def capture():
+        global guard,armed
+        try:
+            if not game_focused(): raise RuntimeError("Brawlhalla not focused")
+            img=screen()
+            if img.size!=(1536,864): raise RuntimeError("Built-in actions require 1536x864. Use custom menu sequences for other layouts.")
+            mask=title_mask(img)
+            if sum(mask)<80: raise RuntimeError("Couch Party header not visible")
+            guard=mask; armed=True; status.set("OFFLINE AUTOMATION ARMED"); log("Armed calibrated lobby. Actions pause outside this screen.")
+        except Exception as e: log("Arm failed: "+str(e))
+    root.after(3000,capture)
+def disarm():
+    global armed
+    armed=False; status.set("Automation paused"); log("Disarmed")
+def auto_tick():
+    global busy
+    try:
+        if armed and not busy and pending and game_focused():
+            img=screen()
+            if img.size==(1536,864):
+                now=title_mask(img); same=sum(a==b==1 for a,b in zip(guard,now))/max(1,sum(guard))
+                if same>.87:
+                    for i,(label,r) in enumerate(pending):
+                        if r["macro"]: continue
+                        if r["action"]=="Change legend" and r["player"]==1:
+                            x=random.choice([355,428,500,572,645,718,790,862,935]); click_game(x,205)
+                            pending.pop(i); log("Legend selection sent: "+label); refresh(); break
+                        if r["action"]=="Add CPU":
+                            # Plus icons have a bright central cross and dark diagonal corners.
+                            for y in (219,269,319,369):
+                                def cyan(x,yy):
+                                    p=img.getpixel((x,yy)); return p[1]>130 and p[2]>130 and p[1]>p[0]+35
+                                if all(cyan(x,yy) for x,yy in [(34,y),(34,y-8),(34,y+8),(26,y),(42,y)]) and not any(cyan(x,yy) for x,yy in [(23,y-11),(45,y+11)]):
+                                    click_game(34,y); pending.pop(i); log("Add CPU sent: "+label); refresh(); break
+                            break
+    except Exception as e: log("Automation paused: "+str(e)); disarm()
+    root.after(1100,auto_tick)
+
 def execute():
     selected=jobs.curselection()
     if not selected: return
@@ -175,6 +227,7 @@ class Handler(BaseHTTPRequestHandler):
             b=b"""<html><meta charset=utf-8><style>body{background:transparent;color:white;font: bold 24px Arial}div{background:#15152cdd;padding:12px;margin:6px;border-radius:12px}</style><main id=m></main><script>async function tick(){let r=await fetch('/data');let a=await r.json();m.replaceChildren(...a.map(x=>{let d=document.createElement('div');d.textContent=x.count+' x '+x.trigger+' -> '+x.action+' ('+x.progress+'/'+x.count+')';return d}))}tick();setInterval(tick,1000)</script></html>"""; typ="text/html"
         self.send_response(200); self.send_header("Content-Type",typ); self.end_headers(); self.wfile.write(b)
     def log_message(self,*a): pass
+ctypes.windll.user32.SetProcessDPIAware()
 root=tk.Tk(); root.title("BrawlChaos | LIVE Controller "+VERSION); root.geometry("1180x790"); root.minsize(920,650); root.configure(bg="#111827")
 style=ttk.Style(); style.theme_use("clam"); style.configure(".",background="#151e30",foreground="#eef2ff",fieldbackground="#243049"); style.configure("TButton",padding=9,font=("Segoe UI",10,"bold")); style.map("TButton",background=[("active","#364b70")]); style.configure("TNotebook.Tab",padding=(18,10)); style.configure("Treeview.Heading",font=("Segoe UI",10,"bold"),background="#26354d"); style.configure("TLabel",font=("Segoe UI",10)); style.configure("Treeview",background="#151e30",fieldbackground="#151e30",foreground="white",rowheight=28); style.configure("TNotebook",background="#111827")
 header=ttk.Frame(root,padding=12); header.pack(fill="x")
@@ -199,7 +252,7 @@ tree.pack(fill="both",expand=True); tree.bind("<Double-1>",lambda e:edit())
 buttons=ttk.Frame(rules); buttons.pack(fill="x",pady=10)
 for label,cmd in [("Add rule",lambda:edit(True)),("Edit rule",edit),("Delete rule",delete),("Save preset",preset_save),("Load preset",preset_load)]: ttk.Button(buttons,text=label,command=cmd).pack(side="left",padx=2)
 config["presets"].setdefault("Solo chaos",[dict(x) for x in DEFAULT]); config["presets"].setdefault("Duo chaos",[dict(DEFAULT[0]),dict(DEFAULT[0],match="Heart",player=2),dict(DEFAULT[1])]); preset=tk.StringVar(); presets=ttk.Combobox(buttons,textvariable=preset,values=list(config["presets"]),state="readonly",width=18); presets.pack(side="left")
-ttk.Label(rules,text="Actions queue until you apply them in the correct offline menu. Configure a menu sequence per player.").pack(anchor="w")
+ttk.Label(rules,text="Built-in P1 legend / Add CPU: arm in the offline lobby. Other actions require a custom menu sequence.").pack(anchor="w")
 testbar=ttk.Frame(test); testbar.pack(fill="x")
 kind=tk.StringVar(value="Gift"); match=tk.StringVar(value="Rose"); amount=tk.StringVar(value="1")
 ttk.Combobox(testbar,textvariable=kind,values=["Gift","Like","Comment","Follow"],width=12,state="readonly").pack(side="left"); ttk.Entry(testbar,textvariable=match,width=20).pack(side="left"); ttk.Entry(testbar,textvariable=amount,width=10).pack(side="left")
@@ -211,13 +264,14 @@ for label,k,m,n in [("+100 likes","Like","",100),("Rose","Gift","Rose",1),("Foll
 ttk.Label(test,text="Pending actions (select one to apply)").pack(anchor="w",pady=8)
 jobs=tk.Listbox(test,bg="#243049",fg="white",height=10); jobs.pack(fill="both",expand=True)
 ttk.Button(test,text="Apply selected in offline game menu",command=execute).pack(pady=5)
-ttk.Button(test,text="Clear queue",command=lambda:(pending.clear(),refresh())).pack()
+controls=ttk.Frame(test); controls.pack(fill="x",pady=5)
+ttk.Button(controls,text="Arm offline lobby",command=arm).pack(side="left"); ttk.Button(controls,text="Disarm",command=disarm).pack(side="left"); ttk.Button(controls,text="Clear queue",command=lambda:(pending.clear(),refresh())).pack(side="right")
 logs=tk.Text(test,bg="#182235",fg="white",height=7); logs.pack(fill="both",expand=True,pady=8)
 ttk.Label(overlay,text="Enabled rules only • OBS browser source: http://127.0.0.1:8765",font=("Segoe UI",13)).pack(anchor="w")
 display=tk.Text(overlay,bg="#151e30",fg="white",font=("Segoe UI",18),height=15); display.pack(fill="both",expand=True,pady=12)
 try: server=ThreadingHTTPServer(("127.0.0.1",8765),Handler); threading.Thread(target=server.serve_forever,daemon=True).start()
 except OSError: log("Overlay port unavailable")
-refresh(); pump()
+refresh(); pump(); root.after(1100,auto_tick)
 root.protocol("WM_DELETE_WINDOW",lambda:(save(),root.destroy()))
 if "--self-test" in sys.argv:
     config["rules"]=[dict(x) for x in DEFAULT]; progress.clear(); pending.clear()
