@@ -3,7 +3,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 import json, os, pathlib, queue, threading, time, random, re, urllib.request, sys, ctypes, hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-VERSION="0.5.0"
+VERSION="0.5.1"
 REPO="alfiecoleman69420-ui/BrawlChaos"
 HOME=pathlib.Path(os.getenv("LOCALAPPDATA",str(pathlib.Path.home())))/"BrawlChaos"
 HOME.mkdir(exist_ok=True)
@@ -306,6 +306,41 @@ def copy_overlay():
     root.clipboard_clear(); root.clipboard_append("http://127.0.0.1:8765"); status.set("Overlay URL copied")
 ttk.Button(overlay,text="Copy OBS URL  •  localhost:8765",command=copy_overlay,style="Accent.TButton").pack(anchor="w",pady=8)
 display=tk.Text(overlay,bg=PANEL,fg=FG,font=("Segoe UI",19,"bold"),height=12,relief="flat",padx=22,pady=22,highlightthickness=0); display.pack(fill="both",expand=True,pady=12)
+game_settings=ttk.Frame(tabs,padding=16); tabs.add(game_settings,text="04  Game setup")
+ttk.Label(game_settings,text="Game installation",style="Title.TLabel").pack(anchor="w")
+ttk.Label(game_settings,text="Keep the original Steam game untouched. Install Bifrost into its own folder using Bifrost Studio.",wraplength=850,style="Muted.TLabel").pack(anchor="w",pady=8)
+game_mode=tk.StringVar(value=config.get("game_mode","vanilla"))
+def choose_game():
+    config["game_mode"]=game_mode.get(); save(); setup_status.set("Selected: "+game_mode.get())
+for val,label in [("vanilla","Normal Steam Brawlhalla"),("bifrost","Separate Bifrost client (private matches only)")]:
+    ttk.Radiobutton(game_settings,text=label,value=val,variable=game_mode,command=choose_game).pack(anchor="w",pady=6)
+setup_status=tk.StringVar(value="Selected: "+game_mode.get())
+ttk.Label(game_settings,textvariable=setup_status).pack(anchor="w",pady=6)
+def studio_open():
+    candidates=[HOME/"BifrostStudio.exe",pathlib.Path(sys.executable).parent/"BifrostStudio.exe",pathlib.Path.home()/"Desktop"/"BrawlChaos"/"BifrostStudio.exe"]
+    for p in candidates:
+        if p.is_file(): os.startfile(str(p)); return
+    setup_status.set("Downloading verified Bifrost Studio...")
+    def worker():
+        try:
+            with urllib.request.urlopen(urllib.request.Request("https://api.github.com/repos/Saorax/bifrost-app/releases/latest",headers={"User-Agent":"BrawlChaos"}),timeout=20) as f: release=json.load(f)
+            a=next(x for x in release["assets"] if x["name"]=="BifrostStudio.exe")
+            with urllib.request.urlopen(a["browser_download_url"],timeout=120) as f: data=f.read(160*1024*1024+1)
+            if len(data)>160*1024*1024 or not data.startswith(b"MZ") or a.get("digest")!="sha256:"+hashlib.sha256(data).hexdigest(): raise ValueError("Installer verification failed")
+            p=HOME/"BifrostStudio.exe"; p.write_bytes(data); os.startfile(str(p)); events.put(("status","Bifrost Studio opened. Choose its own folder."))
+        except Exception as e: events.put(("status","Bifrost Studio failed: "+str(e)))
+    threading.Thread(target=worker,daemon=True).start()
+def launch_selected():
+    if game_mode.get()=="vanilla":
+        os.startfile("steam://rungameid/291550")
+    else:
+        p=pathlib.Path(os.environ["LOCALAPPDATA"])/"Bifrost"/"Game"/"Brawlhalla.exe"
+        if not p.is_file(): return messagebox.showinfo("Install Bifrost","Use Install / remove Bifrost first, and choose its own folder.")
+        import subprocess
+        subprocess.Popen([str(p)],cwd=str(p.parent))
+ttk.Button(game_settings,text="Launch selected game",command=launch_selected,style="Accent.TButton").pack(anchor="w",pady=8)
+ttk.Button(game_settings,text="Install / remove Bifrost (Studio)",command=studio_open).pack(anchor="w",pady=4)
+ttk.Label(game_settings,text="For removal, use Studio's game settings. Switching to Steam does not delete Bifrost. Close the other game first. Mid-match command integration is not yet available.",wraplength=850,style="Muted.TLabel").pack(anchor="w",pady=12)
 try: server=ThreadingHTTPServer(("127.0.0.1",8765),Handler); threading.Thread(target=server.serve_forever,daemon=True).start()
 except OSError: log("Overlay port unavailable")
 refresh(); pump(); root.after(1100,auto_tick)
