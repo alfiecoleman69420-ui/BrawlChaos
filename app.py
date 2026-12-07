@@ -3,7 +3,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 import json, os, pathlib, queue, threading, time, random, re, urllib.request, sys, ctypes, hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-VERSION="0.4.0"
+VERSION="0.4.1"
 REPO="alfiecoleman69420-ui/BrawlChaos"
 HOME=pathlib.Path(os.getenv("LOCALAPPDATA",str(pathlib.Path.home())))/"BrawlChaos"
 HOME.mkdir(exist_ok=True)
@@ -21,7 +21,7 @@ def refresh():
     for i,r in enumerate(config["rules"]):
         trigger=(r["event"]+" "+r["match"]).strip()
         target=("P"+str(r["player"])+" ") if r["player"] else ""
-        tree.insert("", "end",iid=str(i),values=("ON" if r["enabled"] else "OFF",trigger,r["count"],target+r["action"],progress.get(i,0), "Ready" if r["macro"] else "Needs setup"))
+        tree.insert("", "end",iid=str(i),values=("ON" if r["enabled"] else "OFF",trigger,r["count"],target+r["action"],progress.get(i,0), "Custom sequence" if r["macro"] else ("Lobby auto" if r["action"]=="Add CPU" or (r["action"]=="Change legend" and r["player"]==1) else "Needs setup")))
         if r["enabled"]: snapshot.append({"trigger":trigger,"count":r["count"],"action":target+r["action"],"progress":progress.get(i,0)})
     display.config(state="normal"); display.delete("1.0","end")
     for r in snapshot: display.insert("end",f'{r["count"]} x {r["trigger"]}  →  {r["action"]}   ({r["progress"]}/{r["count"]})\n')
@@ -210,11 +210,11 @@ def update():
             def ver(s): return tuple(int(x) for x in re.findall(r"\d+",s)[:3])
             if ver(data["tag_name"])<=ver(VERSION): events.put(("status","Already up to date")); return
             asset=next(a for a in data["assets"] if a["name"]=="BrawlChaos.exe")
-            dest=HOME/"BrawlChaos-update.exe"
+            dest=HOME/("BrawlChaos-"+data["tag_name"].replace("/","_")+".exe")
             with urllib.request.urlopen(asset["browser_download_url"],timeout=60) as f: payload=f.read(150*1024*1024+1)
             if len(payload)>150*1024*1024 or not payload.startswith(b"MZ"): raise ValueError("Invalid update file")
             digest=asset.get("digest")
-            if digest and digest!="sha256:"+hashlib.sha256(payload).hexdigest(): raise ValueError("Update checksum mismatch")
+            if not digest or digest!="sha256:"+hashlib.sha256(payload).hexdigest(): raise ValueError("Update checksum missing or mismatched")
             dest.write_bytes(payload)
             events.put(("update",str(dest)))
         except Exception as e: events.put(("status","Update check failed: "+str(e)))
