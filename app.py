@@ -3,14 +3,30 @@ import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 import json, os, pathlib, queue, threading, time, random, re, urllib.request, sys, ctypes, hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-VERSION="0.5.1"
+VERSION="0.6.4"
 REPO="alfiecoleman69420-ui/BrawlChaos"
 HOME=pathlib.Path(os.getenv("LOCALAPPDATA",str(pathlib.Path.home())))/"BrawlChaos"
 HOME.mkdir(exist_ok=True)
 FILE=HOME/"settings.json"
 LOBBY_KEYS={"Confirm legend / start": "c", "Open match settings":"x", "Open party manager":"v", "Toggle favorite":"i"}
-ACTIONS=["Change legend","Add CPU",*LOBBY_KEYS,"Remove CPU","Change CPU difficulty","Change map","Change game mode","Change stocks","Change teams","Jump","Light attack","Heavy attack","Dodge","Throw weapon","Taunt","Custom challenge","Custom input"]
-DEFAULT=[dict(enabled=True,event="Gift",match="Rose",count=1,action="Change legend",player=1,macro=""),dict(enabled=True,event="Like",match="",count=100,action="Add CPU",player=0,macro="")]
+DIRECT={"Give weapon 1":("weapon",1),"Give weapon 2":("weapon",2),"Damage +50":("damage",50),"Heal 50":("damage",-50),"Reset damage":("set_damage",0),"Low gravity":("gravity",1),"Normal gravity":("gravity",3.75),"High gravity":("gravity",8),"Give life":("lives",1),"Remove life":("lives",-1),"Launch player":("launch",80)}
+DIRECT.update({"Change legend":("legend",1),"Add CPU":("add_cpu",1),"Remove CPU":("remove_cpu",1),"CPU easy":("difficulty",4),"CPU medium":("difficulty",5),"CPU hard":("difficulty",6),"Give random gadget":("gadget",1)})
+DIRECT.update({"Reverse controls 10s":("reverse",10),"Disable attacks 10s":("no_attack",10),"Freeze controls 5s":("freeze",5),"Force jump":("jump",0.2),"Force light attack":("light",0.2),"Force heavy attack":("heavy",0.2),"Force dodge":("dodge",0.2),"Force left 3s":("left",3),"Force right 3s":("right",3),"Restore controls":("restore_controls",1)})
+ACTIONS=list(DIRECT)
+TIMED={"reverse","no_attack","freeze","jump","light","heavy","dodge","left","right"}
+def duration_value(r):
+    action,value=DIRECT[r["action"]]
+    if action in TIMED and str(r.get("duration","")).strip():
+        value=float(r["duration"])
+        if not 0.1<=value<=30: raise ValueError("Duration must be 0.1–30 seconds")
+    return value
+def action_label(r):
+    action=r["action"]
+    if action in DIRECT and DIRECT[action][0] in TIMED:
+        return re.sub(r" \d+s$","",action)+f" ({duration_value(r):g}s)"
+    return action
+
+DEFAULT=[dict(enabled=True,event="Gift",match="Rose",count=1,action="Damage +50",player=1,macro=""),dict(enabled=True,event="Like",match="",count=100,action="Give weapon 1",player=1,macro="")]
 try: config=json.loads(FILE.read_text())
 except Exception: config={"rules":DEFAULT,"presets":{},"username":"","repo":""}
 events=queue.Queue(); pending=[]; progress={}; snapshot=[]; seen=set(); client=None; generation=0; guard=None; busy=False; armed=False
@@ -23,8 +39,8 @@ def refresh():
     for i,r in enumerate(config["rules"]):
         trigger=(r["event"]+" "+r["match"]).strip()
         target=("P"+str(r["player"])+" ") if r["player"] else ""
-        tree.insert("", "end",iid=str(i),values=("ON" if r["enabled"] else "OFF",trigger,r["count"],target+r["action"],progress.get(i,0), "Custom sequence" if r["macro"] else ("Lobby auto" if (r["action"] in LOBBY_KEYS and r["player"] in (0,1)) or r["action"]=="Add CPU" or (r["action"]=="Change legend" and r["player"]==1) else "Needs sequence")),tags=("enabled" if r["enabled"] else "disabled",))
-        if r["enabled"]: snapshot.append({"trigger":trigger,"count":r["count"],"action":target+r["action"],"progress":progress.get(i,0)})
+        tree.insert("", "end",iid=str(i),values=("ON" if r["enabled"] else "OFF",trigger,r["count"],target+action_label(r),progress.get(i,0), "Direct offline"),tags=("enabled" if r["enabled"] else "disabled",))
+        if r["enabled"]: snapshot.append({"trigger":trigger,"count":r["count"],"action":target+action_label(r),"progress":progress.get(i,0)})
     if selected and tree.exists(selected[0]): tree.selection_set(selected[0])
     display.config(state="normal"); display.delete("1.0","end")
     for r in snapshot: display.insert("end",f'{r["count"]} x {r["trigger"]}  →  {r["action"]}   ({r["progress"]}/{r["count"]})\n')
@@ -98,21 +114,22 @@ def edit(new=False):
     r=dict(DEFAULT[0]) if new else dict(config["rules"][idx])
     w=tk.Toplevel(root); w.title("Configure rule"); w.geometry("600x590"); w.configure(bg="#101827"); w.transient(root)
     fields={}
-    for key,label,choices in [("event","Trigger type",["Gift","Like","Comment","Follow"]),("match","Gift name / exact comment (blank = any)",None),("count","Required amount",None),("action","Action label",ACTIONS),("player","Target (0 = lobby)",list(map(str,range(9)))),("macro","Menu sequence: key:enter,wait:0.5,click:100:200",None)]:
-        ttk.Label(w,text=label).pack(anchor="w",padx=16,pady=(8,0)); v=tk.StringVar(value=str(r[key])); fields[key]=v
+    for key,label,choices in [("event","Trigger type",["Gift","Like","Comment","Follow"]),("match","Gift name / exact comment (blank = any)",None),("count","Required amount",None),("action","Action label",ACTIONS),("player","Target player",list(map(str,range(1,9)))),("duration","Effect duration in seconds (0.1–30; blank = default)",None)]:
+        ttk.Label(w,text=label).pack(anchor="w",padx=16,pady=(8,0)); v=tk.StringVar(value=str(r.get(key,""))); fields[key]=v
         widget=ttk.Combobox(w,textvariable=v,values=choices,state="readonly") if choices else ttk.Entry(w,textvariable=v)
         widget.pack(fill="x",padx=16)
     enabled=tk.BooleanVar(value=r["enabled"]); ttk.Checkbutton(w,text="Enabled",variable=enabled).pack(anchor="w",padx=16,pady=8)
     def commit():
         try:
             item={k:v.get() for k,v in fields.items()}; item["count"]=int(item["count"]); item["player"]=int(item["player"]); item["enabled"]=enabled.get()
-            assert 1<=item["count"]<=100000 and 0<=item["player"]<=8 and item["event"] in ["Gift","Like","Comment","Follow"]
-            parse_macro(item["macro"])
+            assert 1<=item["count"]<=100000 and 1<=item["player"]<=8 and item["event"] in ["Gift","Like","Comment","Follow"]
+            item["macro"]=""
+            duration_value(item)
         except Exception as e: return messagebox.showerror("Invalid rule",str(e) or "Check the threshold and player.")
         if new: config["rules"].append(item)
         else: config["rules"][idx]=item
         progress.clear(); save(); refresh(); w.destroy()
-    ttk.Label(w,text="Built-in lobby actions need calibration. Other actions require your own input sequence.",wraplength=550).pack(padx=16,pady=6)
+    ttk.Label(w,text="Direct actions require player 1-8 and the custom offline Bifrost client.",wraplength=550).pack(padx=16,pady=6)
     ttk.Button(w,text="Save rule",command=commit,style="Accent.TButton").pack(pady=8)
 def parse_macro(s):
     out=[]
@@ -139,70 +156,54 @@ def click_game(x,y):
     if not game_focused(): raise RuntimeError("Game lost focus")
     u=ctypes.windll.user32; u.SetProcessDPIAware(); u.SetCursorPos(round(x*u.GetSystemMetrics(0)/1920),round(y*u.GetSystemMetrics(1)/1080)); u.mouse_event(2,0,0,0,0); time.sleep(.08); u.mouse_event(4,0,0,0,0)
 def arm():
-    if not messagebox.askyesno("Arm offline lobby automation","Open Brawlhalla Offline Play > Couch Party at 16:9 fullscreen. This only works on the lobby screen. Click Yes, then focus the game within 3 seconds."): return
-    def capture():
-        global guard,armed
-        try:
-            if not game_focused(): raise RuntimeError("Brawlhalla not focused")
-            img=screen()
-            if img.size!=(1920,1080): raise RuntimeError("Built-in actions require 16:9 fullscreen. Use custom menu sequences for other layouts.")
-            mask=title_mask(img)
-            if sum(mask)<80: raise RuntimeError("Couch Party header not visible")
-            guard=mask; armed=True; status.set("OFFLINE AUTOMATION ARMED"); log("Armed calibrated lobby. Actions pause outside this screen.")
-        except Exception as e: log("Arm failed: "+str(e))
-    root.after(3000,capture)
+    global armed
+    if game_mode.get()!="bifrost":
+        return messagebox.showinfo("Offline only","Select Bifrost in Game Setup.")
+    armed=True; status.set("OFFLINE COMMAND BRIDGE ARMED"); log("Direct commands armed; no menu automation.")
 def disarm():
     global armed
     armed=False; status.set("Automation paused"); log("Disarmed")
+inflight=None
 def auto_tick():
-    global busy
+    global inflight
     try:
-        if armed and not busy and pending and game_focused():
-            img=screen()
-            if img.size==(1920,1080):
-                now=title_mask(img); same=sum(a==b==1 for a,b in zip(guard,now))/max(1,sum(guard))
-                if same>.87 and sum(now)<sum(guard)*1.25:
-                    for i,(label,r) in enumerate(pending):
-                        if r["macro"]: continue
-                        if r["action"]=="Change legend" and r["player"]==1:
-                            x=random.choice([400,468,540,610,680,750,820,890,960]); click_game(x,205)
-                            pending.pop(i); log("Legend selection sent: "+label); refresh(); break
-                        if r["action"] in LOBBY_KEYS and r["player"] in (0,1):
-                            import pyautogui as p
-                            key=LOBBY_KEYS[r["action"]]; p.keyDown(key); time.sleep(.25); p.keyUp(key)
-                            pending.pop(i); log("Lobby input sent: "+label); refresh(); break
-                        if r["action"]=="Add CPU":
-                            # Plus icons have a bright central cross and dark diagonal corners.
-                            for y in (219,269,319,369):
-                                def cyan(x,yy):
-                                    p=img.getpixel((x,yy)); return p[1]>130 and p[2]>130 and p[1]>p[0]+35
-                                if all(cyan(x,yy) for x,yy in [(34,y),(34,y-8),(34,y+8),(26,y),(42,y)]) and not any(cyan(x,yy) for x,yy in [(23,y-11),(45,y+11)]):
-                                    click_game(34,y); pending.pop(i); log("Add CPU sent: "+label); refresh(); break
-                            break
-    except Exception as e: log("Automation paused: "+str(e)); disarm()
-    root.after(1100,auto_tick)
+        if inflight:
+            ident,label,started=inflight
+            result=HOME/"result.json"
+            if result.exists():
+                try:
+                    data=json.loads(result.read_text())
+                    if data.get("id")==ident:
+                        log(("Applied: " if data.get("ok") else "Rejected: ")+label+" "+str(data)); inflight=None
+                except (OSError,ValueError): pass
+            if inflight and time.monotonic()-started>5:
+                (HOME/"command.json").unlink(missing_ok=True)
+                log("No active offline match / command timed out: "+label); inflight=None
+        if not inflight and pending and game_mode.get()=="bifrost" and armed:
+            send_direct(0)
+    except Exception as e: log("Bridge error: "+str(e))
+    root.after(200,auto_tick)
 
+def send_direct(i):
+    global inflight
+    if inflight: return
+    if game_mode.get()!="bifrost": return
+    label,r=pending[i]
+    if r["action"] not in DIRECT:
+        pending.pop(i); log("Unsupported legacy action: "+label); refresh(); return
+    if not 1<=int(r["player"])<=8:
+        pending.pop(i); log("Select player 1-8: "+label); refresh(); return
+    action,value=DIRECT[r["action"]]
+    value=duration_value(r)
+    import uuid
+    ident=uuid.uuid4().hex
+    temp=HOME/"command.tmp"
+    temp.write_text(json.dumps(dict(id=ident,action=action,value=value,player=int(r["player"]))))
+    os.replace(temp,HOME/"command.json")
+    inflight=(ident,label,time.monotonic()); pending.pop(i); refresh()
 def execute():
-    selected=jobs.curselection()
-    if not selected: return
-    i=selected[0]; label,r=pending[i]
-    steps=parse_macro(r["macro"])
-    if not steps: return messagebox.showinfo("Setup needed","Edit this rule and configure its menu sequence first. No game action has been performed.")
-    if not messagebox.askyesno("Offline menu only","Open the correct Couch Party menu in Brawlhalla. After clicking Yes you have 3 seconds to focus it. Run this sequence?"): return
-    def run():
-        try:
-            import pyautogui as p
-            time.sleep(3)
-            for step in steps:
-                hwnd=ctypes.windll.user32.GetForegroundWindow(); buf=ctypes.create_unicode_buffer(256); ctypes.windll.user32.GetWindowTextW(hwnd,buf,256)
-                if "brawlhalla" not in buf.value.lower(): raise RuntimeError("Brawlhalla not focused; stopped")
-                if step[0]=="key":
-                    p.keyDown(step[1]); time.sleep(.15); p.keyUp(step[1])
-                elif step[0]=="click": p.click(step[1],step[2])
-                else: time.sleep(step[1])
-            events.put(("status","Menu sequence sent: "+label+" (verify result in game)"))
-        except Exception as e: events.put(("status","Sequence stopped: "+str(e)))
-    pending.pop(i); refresh(); threading.Thread(target=run,daemon=True).start()
+    sel=jobs.curselection()
+    if sel: send_direct(sel[0])
 def test_rule():
     if not tree.selection(): return messagebox.showinfo("Test rule","Select a rule first.")
     r=config["rules"][int(tree.selection()[0])]
@@ -298,7 +299,7 @@ controls=ttk.Frame(test); controls.pack(fill="x",pady=(16,8))
 ttk.Label(controls,text="ACTION QUEUE",font=("Segoe UI",11,"bold")).pack(side="left")
 ttk.Button(controls,text="Arm lobby",command=arm,style="Accent.TButton").pack(side="right"); ttk.Button(controls,text="Disarm",command=disarm).pack(side="right",padx=4); ttk.Button(controls,text="Clear queue",command=lambda:(pending.clear(),refresh())).pack(side="right")
 jobs=tk.Listbox(test,bg=PANEL,fg=FG,selectbackground="#3c3675",height=5,relief="flat",highlightthickness=0,font=("Segoe UI",11)); jobs.pack(fill="both",expand=True)
-ttk.Button(test,text="Run selected custom sequence",command=execute).pack(anchor="e",pady=6)
+ttk.Button(test,text="Run selected action",command=execute).pack(anchor="e",pady=6)
 ttk.Label(test,text="ACTIVITY LOG",style="Muted.TLabel").pack(anchor="w")
 logs=tk.Text(test,bg=PANEL,fg="#a7bddc",height=6,relief="flat",highlightthickness=0,font=("Consolas",10)); logs.pack(fill="both",expand=True,pady=6)
 ttk.Label(overlay,text="Live viewer display",style="Title.TLabel").pack(anchor="w"); ttk.Label(overlay,text="Add this URL as an OBS browser source. Only enabled rules appear.",style="Muted.TLabel").pack(anchor="w",pady=6)
@@ -330,17 +331,73 @@ def studio_open():
             p=HOME/"BifrostStudio.exe"; p.write_bytes(data); os.startfile(str(p)); events.put(("status","Bifrost Studio opened. Choose its own folder."))
         except Exception as e: events.put(("status","Bifrost Studio failed: "+str(e)))
     threading.Thread(target=worker,daemon=True).start()
+CHAOS_SOURCE="package bh.platform;\nclass ChaosBridge {\n static var effects:Map<Int,Array<{kind:String,until:Float}>> = new Map();\n public static function transform(input:PlayerInput,bits:UInt):UInt {\n  if(input==null || input.owner==null || input.owner.IsPlayingOnline() || OnlineTraining.active || !Platform.matchRunning || input.mPlayerEnt==null) return bits;\n  var id=Std.int(input.mPlayerEnt.mEntID);\n  var list=effects.get(id);\n  if(list==null)return bits;\n  var now=haxe.Timer.stamp();\n  var keep=[];\n  for(effect in list){\n   if(effect.until<=now)continue;\n   keep.push(effect);\n   switch(effect.kind){\n    case \"reverse\": var old=bits; bits &= ~(Commands.INPUT_LEFT|Commands.INPUT_RIGHT); if((old & Commands.INPUT_LEFT)!=0)bits|=Commands.INPUT_RIGHT; if((old & Commands.INPUT_RIGHT)!=0)bits|=Commands.INPUT_LEFT;\n    case \"no_attack\": bits &= ~(Commands.INPUT_LIGHT|Commands.INPUT_SWINGUP|Commands.var_11391);\n    case \"freeze\": bits=0;\n    case \"jump\": bits|=Commands.INPUT_JUMP;\n    case \"light\": bits|=Commands.INPUT_LIGHT;\n    case \"heavy\": bits|=Commands.INPUT_SWINGUP;\n    case \"dodge\": bits|=Commands.INPUT_DODGE;\n    case \"left\": bits=(bits & ~Commands.INPUT_RIGHT)|Commands.INPUT_LEFT;\n    case \"right\": bits=(bits & ~Commands.INPUT_LEFT)|Commands.INPUT_RIGHT;\n   }\n  }\n  effects.set(id,keep);\n  return bits;\n }\n static var last:Float = 0;\n static var dir:String;\n public static function init():Void {\n  dir = Sys.getEnv(\"LOCALAPPDATA\") + \"/BrawlChaos\";\n  if (!sys.FileSystem.exists(dir)) sys.FileSystem.createDirectory(dir);\n  Hooks.simulationFrame.add(tick); Hooks.matchStarted.add(function(){effects.clear();});\n }\n static function tick(core:GameCore):Void {\n  if (!Platform.matchRunning || core == null || core.IsPlayingOnline() || OnlineTraining.active) return;\n  var now = haxe.Timer.stamp();\n  if (now-last < 0.1) return;\n  last=now;\n  var path=dir+\"/command.json\";\n  if (!sys.FileSystem.exists(path)) return;\n  var id=\"unknown\";\n  try {\n   var raw=sys.io.File.getContent(path);\n   sys.FileSystem.deleteFile(path);\n   var c:Dynamic=haxe.Json.parse(raw);\n   id=Std.string(c.id);\n   var n=Std.int(c.player)-1;\n   if(n<0 || n>=core.mEntities.length) throw \"invalid player\";\n   var e:Entity=core.mEntities[n];\n   if(e==null) throw \"no player\";\n   var v:Float=Std.parseFloat(Std.string(c.value));\n   if(Math.isNaN(v)) throw \"invalid value\";\n   switch (Std.string(c.action)) {\n    case \"damage\": e.mCurrHP=Math.max(0,Math.min(700,e.mCurrHP+v));\n    case \"set_damage\": e.mCurrHP=Math.max(0,Math.min(700,v));\n    case \"gravity\": e.mGravity=Math.max(0,Math.min(20,v));\n    case \"lives\": \n     if (!core.mGameSettings.IsStockMode()) throw \"requires stock mode\";\n     e.mCurrLives=Std.int(Math.max(1,Math.min(99,e.mCurrLives+v)));\n    case \"launch\": e.set_mVelocityY(-Math.max(0,Math.min(200,v)));\n    case \"weapon\":\n     var item=ItemType.GetItemByName(v==2 ? e.mHeroType.mBaseWeapon2 : e.mHeroType.mBaseWeapon1);\n     if(item==null) throw \"missing weapon\";\n     e.mCombatState.EquipItem(core.mServerTimeLastTick,new ItemData(item,0,0,e.mEntID));\n     e.method_5704(core.mServerTimeLastTick);\n    case \"difficulty\":\n     if(e.mBrain==null) throw \"target must be CPU\";\n     e.mBrain.mDifficulty=Std.int(Math.max(1,Math.min(6,v)));\n     e.mBrain.InitializeDifficulty();\n    case \"legend\":\n     var hero=HeroType.var_10844[Std.random(HeroType.var_10844.length)];\n     if(hero==null || hero.var_10718==null) throw \"invalid hero\";\n     var costume=hero.var_10718;\n     e.InterruptActivePower();\n     if(e.mCombatState.mEquippedItem!=null){e.mCombatState.mEquippedItem.DestroyItemData(); e.mCombatState.mEquippedItem=null;}\n     RenderCache.DumpEntCache(e.mEntID);\n     e.LoadHeroType(hero,0);\n     e.AssignCostume(costume,ColorSchemeType.NO_COLOR_SCHEME);\n     e.AssignWeaponSkin(0,costume);\n     e.ResetGfxType();\n     var hd=e.mHeroDataList[0];\n     hd.var_12052=HeroType.method_2106(hero.var_12393,0);\n     hd.mCostumeID=costume.mCostumeID;\n     hd.mRuneIndex=0;\n     hd.mWeaponSkinValues=0;\n     e.method_4745();\n     e.CacheHeadGfxTypes();\n     ScreenManager.screenHUD.FlagEntityAsDirty(e);\n    case \"gadget\":\n     var gad=ItemType.gSpawnableGadgets[Std.random(ItemType.gSpawnableGadgets.length)];\n     if(gad==null) throw \"missing gadget\";\n     e.mCombatState.EquipItem(core.mServerTimeLastTick,new ItemData(gad,0,0,e.mEntID));\n     e.method_5704(core.mServerTimeLastTick);\n    case \"add_cpu\":\n     if(core.mEntities.length>=8) throw \"maximum players\";\n     var hero=HeroType.var_10844[Std.random(HeroType.var_10844.length)];\n     if(hero==null || hero.var_10718==null) throw \"invalid hero\";\n     var pd=new PlayerData();\n     pd.mHeroData.var_12052=HeroType.method_5732(hero,null);\n     pd.mHeroData.mCostumeID=hero.var_10718.mCostumeID;\n     pd.mBotDifficulty=5;\n     var bot=Entity.method_2253(core,\"Chaos CPU\",++GameCore.mEntIdCounter,Entity.PLAYER | Entity.BOT | Entity.LOCAL,pd);\n     pd.DestroyPlayerData();\n     core.AddEntityToGame(bot,null);\n    case \"remove_cpu\":\n     if(e.mBrain==null) throw \"target must be CPU\";\n     e.Eliminate(core.mServerTimeLastTick);\n    case \"reverse\",\"no_attack\",\"freeze\",\"jump\",\"light\",\"heavy\",\"dodge\",\"left\",\"right\":\n     var key=Std.int(e.mEntID);\n     var kind=Std.string(c.action);\n     var list=effects.get(key);\n     if(list==null)list=[];\n     list=[for (effect in list) if(effect.kind!=kind) effect];\n     list.push({kind:kind,until:haxe.Timer.stamp()+Math.max(0.1,Math.min(30,v))});\n     effects.set(key,list);\n    case \"restore_controls\": effects.remove(Std.int(e.mEntID));\n    default: throw \"unsupported action\";\n   }\n   sys.io.File.saveContent(dir+\"/result.json\",haxe.Json.stringify({id:id,ok:true,action:c.action,player:c.player,damage:e.mCurrHP,lives:e.mCurrLives,gravity:e.mGravity}));\n  } catch(err:Dynamic) {\n   sys.io.File.saveContent(dir+\"/result.json\",haxe.Json.stringify({id:id,ok:false,error:Std.string(err)}));\n  }\n }\n}"
+
+def install_chaos_engine():
+    import subprocess, shutil, hashlib
+    base=pathlib.Path(os.environ["LOCALAPPDATA"])/"Bifrost"
+    work=base/"Build"/"Work"/"engine-build"
+    engine=base/"Engine"
+    if not messagebox.askyesno("Install Chaos engine","Close Brawlhalla first. This builds the custom offline engine from your locally installed Bifrost files. Continue?"): return
+    def worker():
+        try:
+            processes=subprocess.check_output(["tasklist","/FO","CSV","/NH"],text=True,creationflags=0x08000000)
+            if re.search(r'^"(Brawlhalla|hl)\.exe"',processes,re.I|re.M): raise RuntimeError("Close Brawlhalla before installing.")
+            meta=json.loads((engine/"bifrost-engine.json").read_text(encoding="utf-8-sig"))
+            game=pathlib.Path(meta["game"]).resolve()
+            if meta.get("version")!="11.01.36" or meta.get("mode")!="bifrost": raise RuntimeError("Install Bifrost for 11.01.36 first.")
+            if "common" in [x.lower() for x in game.parts]: raise RuntimeError("Use a separate game folder, not Steam's normal installation.")
+            sources=work/"bifrost-src"
+            compiler=base/"Build"/"Kit"/"engine"/"tools"/"haxe"/"haxe.exe"
+            if not compiler.is_file(): raise RuntimeError("Bifrost build kit missing. Build the game in Bifrost Studio first.")
+            platform=sources/"bh"/"platform"/"Platform.hx"; player=sources/"PlayerInput.hx"
+            patches=[(platform,"OnlineTraining.init();","OnlineTraining.init(); ChaosBridge.init();"),(player,"if(_loc7_ != var_14079)","_loc7_ = bh.platform.ChaosBridge.transform(this,_loc7_);\n         if(_loc7_ != var_14079)")]
+            for path,old,new in patches:
+                s=path.read_text(encoding="utf-8-sig")
+                if new not in s and s.count(old)!=1: raise RuntimeError("Unsupported source layout: "+path.name)
+            for path,old,new in patches:
+                s=path.read_text(encoding="utf-8-sig")
+                if new not in s:
+                    backup=path.with_suffix(".hx.chaos-original")
+                    if not backup.exists(): shutil.copy2(path,backup)
+                    path.write_text(s.replace(old,new,1),encoding="utf-8")
+            (sources/"bh"/"platform"/"ChaosBridge.hx").write_text(CHAOS_SOURCE,encoding="utf-8")
+            for renderer in ("dx11","dx12"):
+                events.put(("status","Building "+renderer+" engine..."))
+                cmd=[str(compiler),"build-"+renderer+".hxml"]
+                result=subprocess.run(cmd,cwd=work,capture_output=True,text=True,creationflags=0x08000000,timeout=600)
+                if result.returncode: raise RuntimeError(result.stderr[-1500:] or result.stdout[-1500:])
+            for renderer in ("dx11","dx12"):
+                name="game-"+renderer+".hl"; src=work/"bin"/name; dst=engine/"bin"/name
+                if not src.is_file() or src.stat().st_size<100000: raise RuntimeError("Missing compiled engine")
+                backup=dst.with_suffix(".hl.chaos-original")
+                if not backup.exists(): shutil.copy2(dst,backup)
+                tmp=dst.with_suffix(".hl.tmp"); shutil.copy2(src,tmp); os.replace(tmp,dst)
+            events.put(("status","Chaos engine installed. Launch offline Couch Party."))
+        except Exception as e: events.put(("status","Engine install failed: "+str(e)))
+    threading.Thread(target=worker,daemon=True).start()
+
 def launch_selected():
     if game_mode.get()=="vanilla":
         os.startfile("steam://rungameid/291550")
     else:
         p=pathlib.Path(os.environ["LOCALAPPDATA"])/"Bifrost"/"Game"/"Brawlhalla.exe"
+        try:
+            meta=json.loads((pathlib.Path(os.environ["LOCALAPPDATA"])/"Bifrost"/"Engine"/"bifrost-engine.json").read_text(encoding="utf-8-sig")); candidate=pathlib.Path(meta["game"])/"Brawlhalla.exe"
+            if candidate.is_file() and "common" not in [x.lower() for x in candidate.parts]: p=candidate
+        except Exception: pass
+        if not p.is_file():
+            p=pathlib.Path(os.environ.get("ProgramFiles(x86)","C:/Program Files (x86)"))/"Steam/steamapps/content/app_291550/depot_291551/Brawlhalla.exe"
         if not p.is_file(): return messagebox.showinfo("Install Bifrost","Use Install / remove Bifrost first, and choose its own folder.")
         import subprocess
         subprocess.Popen([str(p)],cwd=str(p.parent))
 ttk.Button(game_settings,text="Launch selected game",command=launch_selected,style="Accent.TButton").pack(anchor="w",pady=8)
+ttk.Button(game_settings,text="Build / install Chaos engine",command=install_chaos_engine,style="Accent.TButton").pack(anchor="w",pady=4)
 ttk.Button(game_settings,text="Install / remove Bifrost (Studio)",command=studio_open).pack(anchor="w",pady=4)
-ttk.Label(game_settings,text="For removal, use Studio's game settings. Switching to Steam does not delete Bifrost. Close the other game first. Mid-match command integration is not yet available.",wraplength=850,style="Muted.TLabel").pack(anchor="w",pady=12)
+ttk.Label(game_settings,text="For removal, use Studio's game settings. Switching to Steam does not delete Bifrost. Close the other game first. Direct commands require an offline match in the custom Bifrost engine.",wraplength=850,style="Muted.TLabel").pack(anchor="w",pady=12)
+help_tab=ttk.Frame(tabs,padding=16); tabs.add(help_tab,text="05  Setup guide")
+help_text=tk.Text(help_tab,wrap="word",bg=PANEL,fg=FG,padx=18,pady=18,font=("Segoe UI",12)); help_text.pack(fill="both",expand=True)
+help_text.insert("1.0","# BrawlChaos setup for Ben\n\nExperimental offline-only build. The custom engine is required; stock Bifrost alone does not understand BrawlChaos commands.\n\n1. Open https://github.com/alfiecoleman69420-ui/BrawlChaos/releases and download BrawlChaos.exe when a compatible release is available. The older v0.5.1 release does not contain the new direct controls.\n2. Install Brawlhalla through Steam. Keep its current installation untouched.\n3. In Game setup, install Bifrost Studio into a separate folder. The tested game version is 11.01.36. The matching custom BrawlChaos engine must be built locally from a compatible Bifrost installation; click Build / install Chaos engine in Game setup after Bifrost Studio has built the game.\n4. Select the separate Bifrost client and launch it. Start an offline Couch Party match.\n5. Add rules for gifts, likes, comments or follows. Select the player slot. For temporary control effects, enter a duration in seconds (0.1–30); leave blank for the action default.\n6. Select a rule and click Test selected. Arm automation when ready and connect your TikTok LIVE username. Add the overlay URL from Stream overlay to OBS as a browser source.\n7. For normal matchmaking, close the separate game and choose Normal Steam Brawlhalla. Do not use the custom client for online matchmaking.\n\n## Friends\n- Same PC: connect their controllers and join Couch Party. Only the host needs BrawlChaos and the custom engine.\n- Different PCs: native LAN/online multiplayer with this mod is not supported. Remote couch-play streaming may be an option but has not been verified; guests would need the relevant streaming client and controller.\n- Do not install this mod into friends' normal Steam game.\n\n"); help_text.config(state="disabled")
 try: server=ThreadingHTTPServer(("127.0.0.1",8765),Handler); threading.Thread(target=server.serve_forever,daemon=True).start()
 except OSError: log("Overlay port unavailable")
 refresh(); pump(); root.after(1100,auto_tick)
@@ -353,7 +410,9 @@ if "--self-test" in sys.argv:
     config["rules"][0]["enabled"]=False; refresh(); assert len(snapshot)==1
     tree.selection_set("1"); test_rule(); assert len(pending)==5 and progress[1]==0
     assert tabs.select()==str(test)
-    assert len(ACTIONS)>=20 and len(LOBBY_KEYS)==4
+    assert len(ACTIONS)==28
+    assert duration_value(dict(action="Force left 3s",duration="12.5"))==12.5
+    assert duration_value(dict(action="Damage +50",duration="12"))==50
     print("PASS: thresholds, gifts, queue, disabled display, individual test and action catalog"); root.destroy()
 else:
     if repo.get(): root.after(1500,update)
