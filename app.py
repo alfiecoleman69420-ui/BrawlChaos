@@ -3,7 +3,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 import json, os, pathlib, queue, threading, time, random, re, urllib.request, sys, ctypes, hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-VERSION="0.2.0"
+VERSION="0.3.0"
 REPO="alfiecoleman69420-ui/BrawlChaos"
 HOME=pathlib.Path(os.getenv("LOCALAPPDATA",str(pathlib.Path.home())))/"BrawlChaos"
 HOME.mkdir(exist_ok=True)
@@ -26,6 +26,7 @@ def refresh():
     display.config(state="normal"); display.delete("1.0","end")
     for r in snapshot: display.insert("end",f'{r["count"]} x {r["trigger"]}  →  {r["action"]}   ({r["progress"]}/{r["count"]})\n')
     display.config(state="disabled")
+    metrics.set(f"{len(snapshot)} ACTIVE RULES   •   {len(pending)} QUEUED ACTIONS")
     jobs.delete(0,"end")
     for j in pending: jobs.insert("end",j[0])
 def log(s):
@@ -34,7 +35,7 @@ def ingest(kind,name,count,who):
     count=max(0,min(int(count),100000))
     for i,r in enumerate(config["rules"]):
         if not r["enabled"] or r["event"]!=kind: continue
-        if r["match"] and r["match"].casefold()!=name.casefold(): continue
+        if kind in ("Gift","Comment") and r["match"] and r["match"].casefold()!=name.casefold(): continue
         n,progress[i]=divmod(progress.get(i,0)+count,r["count"])
         for _ in range(min(n,100,max(0,500-len(pending)))):
             label=f'{who}: {r["action"]}'+(f' (P{r["player"]})' if r["player"] else "")
@@ -45,6 +46,8 @@ def pump():
         try: item=events.get_nowait()
         except queue.Empty: break
         if item[0]=="status": status.set(item[1]); log(item[1])
+        elif item[0]=="update":
+            status.set("Update ready"); log("Update downloaded: "+item[1]); update_path.set(item[1]); update_button.configure(state="normal")
         else: ingest(*item)
     root.after(100,pump)
 def connect():
@@ -65,8 +68,8 @@ def connect():
             async def on_connect(e): emit("status","LIVE connected to @"+user)
             @c.on(GiftEvent)
             async def on_gift(e):
-                if e.gift.streakable and e.streaking: return
-                emit("Gift",e.gift.name,e.repeat_count,e.user.unique_id)
+                if getattr(e.gift,"streakable",False) and getattr(e,"streaking",False): return
+                emit("Gift",e.gift.name,getattr(e,"repeat_count",1),e.user.unique_id)
             @c.on(LikeEvent)
             async def on_like(e): emit("Like","",e.count,e.user.unique_id)
             @c.on(CommentEvent)
@@ -161,7 +164,7 @@ def update():
             digest=asset.get("digest")
             if digest and digest!="sha256:"+hashlib.sha256(payload).hexdigest(): raise ValueError("Update checksum mismatch")
             dest.write_bytes(payload)
-            events.put(("status","Update downloaded: "+str(dest)+" — close app and launch new EXE"))
+            events.put(("update",str(dest)))
         except Exception as e: events.put(("status","Update check failed: "+str(e)))
     threading.Thread(target=worker,daemon=True).start()
 class Handler(BaseHTTPRequestHandler):
@@ -176,10 +179,17 @@ root=tk.Tk(); root.title("BrawlChaos | LIVE Controller "+VERSION); root.geometry
 style=ttk.Style(); style.theme_use("clam"); style.configure(".",background="#151e30",foreground="#eef2ff",fieldbackground="#243049"); style.configure("TButton",padding=9,font=("Segoe UI",10,"bold")); style.map("TButton",background=[("active","#364b70")]); style.configure("TNotebook.Tab",padding=(18,10)); style.configure("Treeview.Heading",font=("Segoe UI",10,"bold"),background="#26354d"); style.configure("TLabel",font=("Segoe UI",10)); style.configure("Treeview",background="#151e30",fieldbackground="#151e30",foreground="white",rowheight=28); style.configure("TNotebook",background="#111827")
 header=ttk.Frame(root,padding=12); header.pack(fill="x")
 ttk.Label(header,text="BRAWLCHAOS  /  LIVE CONTROL",font=("Segoe UI",23,"bold"),foreground="#a7c9ff").pack(side="left")
-status=tk.StringVar(value="Offline test mode"); ttk.Label(header,textvariable=status).pack(side="right")
+metrics=tk.StringVar(value=""); status=tk.StringVar(value="Offline test mode"); ttk.Label(header,textvariable=status).pack(side="right")
+summary=ttk.Frame(root,padding=(14,8)); summary.pack(fill="x",padx=12); ttk.Label(summary,textvariable=metrics,font=("Segoe UI",13,"bold"),foreground="#8ec5ff").pack(side="left"); ttk.Label(summary,text="OFFLINE COUCH PARTY  •  v"+VERSION).pack(side="right")
 bar=ttk.Frame(root,padding=10); bar.pack(fill="x")
 username=tk.StringVar(value=config.get("username","")); repo=tk.StringVar(value=config.get("repo") or REPO)
 ttk.Label(bar,text="TikTok @").pack(side="left"); ttk.Entry(bar,textvariable=username,width=25).pack(side="left"); ttk.Button(bar,text="Connect LIVE",command=connect).pack(side="left"); ttk.Button(bar,text="Disconnect",command=disconnect).pack(side="left")
+update_path=tk.StringVar(value="")
+def install_update():
+    if not update_path.get(): return
+    if messagebox.askyesno("Install update","Close this version and open the downloaded release?"):
+        save(); os.startfile(update_path.get()); root.destroy()
+update_button=ttk.Button(bar,text="Install update",command=install_update,state="disabled"); update_button.pack(side="right")
 ttk.Button(bar,text="Check update",command=update).pack(side="right"); ttk.Entry(bar,textvariable=repo,width=25).pack(side="right"); ttk.Label(bar,text="GitHub repo").pack(side="right")
 tabs=ttk.Notebook(root); tabs.pack(fill="both",expand=True,padx=12,pady=8)
 rules=ttk.Frame(tabs,padding=12); test=ttk.Frame(tabs,padding=12); overlay=ttk.Frame(tabs,padding=12); tabs.add(rules,text="Rules & presets"); tabs.add(test,text="Test board & action queue"); tabs.add(overlay,text="Viewer display")
@@ -188,7 +198,7 @@ for k,w in zip(tree["columns"],[65,220,90,260,90,150]): tree.heading(k,text=k.ti
 tree.pack(fill="both",expand=True); tree.bind("<Double-1>",lambda e:edit())
 buttons=ttk.Frame(rules); buttons.pack(fill="x",pady=10)
 for label,cmd in [("Add rule",lambda:edit(True)),("Edit rule",edit),("Delete rule",delete),("Save preset",preset_save),("Load preset",preset_load)]: ttk.Button(buttons,text=label,command=cmd).pack(side="left",padx=2)
-preset=tk.StringVar(); presets=ttk.Combobox(buttons,textvariable=preset,values=list(config["presets"]),state="readonly",width=18); presets.pack(side="left")
+config["presets"].setdefault("Solo chaos",[dict(x) for x in DEFAULT]); config["presets"].setdefault("Duo chaos",[dict(DEFAULT[0]),dict(DEFAULT[0],match="Heart",player=2),dict(DEFAULT[1])]); preset=tk.StringVar(); presets=ttk.Combobox(buttons,textvariable=preset,values=list(config["presets"]),state="readonly",width=18); presets.pack(side="left")
 ttk.Label(rules,text="Actions queue until you apply them in the correct offline menu. Configure a menu sequence per player.").pack(anchor="w")
 testbar=ttk.Frame(test); testbar.pack(fill="x")
 kind=tk.StringVar(value="Gift"); match=tk.StringVar(value="Rose"); amount=tk.StringVar(value="1")
