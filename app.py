@@ -3,7 +3,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 import json, os, pathlib, queue, threading, time, random, re, urllib.request, sys, ctypes, hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-VERSION="0.4.1"
+VERSION="0.4.2"
 REPO="alfiecoleman69420-ui/BrawlChaos"
 HOME=pathlib.Path(os.getenv("LOCALAPPDATA",str(pathlib.Path.home())))/"BrawlChaos"
 HOME.mkdir(exist_ok=True)
@@ -125,21 +125,23 @@ def game_focused():
     return b.value.strip().lower()=="brawlhalla"
 def screen():
     import pyautogui as p
-    return p.screenshot()
+    img=p.screenshot()
+    if abs(img.width/img.height-16/9)>.025: raise RuntimeError("Requires a 16:9 fullscreen game")
+    return img.resize((1920,1080))
 def title_mask(img):
     # Match the bright lettering of the calibrated Couch Party header, not the moving background.
     return tuple(1 if min(img.getpixel((x,y))[:3])>170 else 0 for y in range(99,135,2) for x in range(790,1050,2))
 def click_game(x,y):
     if not game_focused(): raise RuntimeError("Game lost focus")
-    u=ctypes.windll.user32; u.SetCursorPos(x,y); u.mouse_event(2,0,0,0,0); time.sleep(.08); u.mouse_event(4,0,0,0,0)
+    u=ctypes.windll.user32; u.SetProcessDPIAware(); u.SetCursorPos(round(x*u.GetSystemMetrics(0)/1920),round(y*u.GetSystemMetrics(1)/1080)); u.mouse_event(2,0,0,0,0); time.sleep(.08); u.mouse_event(4,0,0,0,0)
 def arm():
-    if not messagebox.askyesno("Arm offline lobby automation","Open Brawlhalla Offline Play > Couch Party at 1536x864. This only works on the lobby screen. Click Yes, then focus the game within 3 seconds."): return
+    if not messagebox.askyesno("Arm offline lobby automation","Open Brawlhalla Offline Play > Couch Party at 16:9 fullscreen. This only works on the lobby screen. Click Yes, then focus the game within 3 seconds."): return
     def capture():
         global guard,armed
         try:
             if not game_focused(): raise RuntimeError("Brawlhalla not focused")
             img=screen()
-            if img.size!=(1536,864): raise RuntimeError("Built-in actions require 1536x864. Use custom menu sequences for other layouts.")
+            if img.size!=(1920,1080): raise RuntimeError("Built-in actions require 16:9 fullscreen. Use custom menu sequences for other layouts.")
             mask=title_mask(img)
             if sum(mask)<80: raise RuntimeError("Couch Party header not visible")
             guard=mask; armed=True; status.set("OFFLINE AUTOMATION ARMED"); log("Armed calibrated lobby. Actions pause outside this screen.")
@@ -153,13 +155,13 @@ def auto_tick():
     try:
         if armed and not busy and pending and game_focused():
             img=screen()
-            if img.size==(1536,864):
+            if img.size==(1920,1080):
                 now=title_mask(img); same=sum(a==b==1 for a,b in zip(guard,now))/max(1,sum(guard))
-                if same>.87:
+                if same>.87 and sum(now)<sum(guard)*1.25:
                     for i,(label,r) in enumerate(pending):
                         if r["macro"]: continue
                         if r["action"]=="Change legend" and r["player"]==1:
-                            x=random.choice([355,428,500,572,645,718,790,862,935]); click_game(x,205)
+                            x=random.choice([400,468,540,610,680,750,820,890,960]); click_game(x,205)
                             pending.pop(i); log("Legend selection sent: "+label); refresh(); break
                         if r["action"]=="Add CPU":
                             # Plus icons have a bright central cross and dark diagonal corners.
