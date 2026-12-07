@@ -1,0 +1,2 @@
+# BrawlChaos
+TikTok LIVE viewer event controller for Brawlhalla offline Couch Party. Configure triggers, thresholds, target players, menu sequences and presets. Supports local simulations and OBS overlay at http://127.0.0.1:8765. Pending actions require manual confirmation and the correct offline menu. Instant gameplay changes are not implemented. No modification of game files or anti-cheat. Windows releases are built by GitHub Actions; bump VERSION in app.py for each update.
