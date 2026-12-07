@@ -3,11 +3,13 @@ import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 import json, os, pathlib, queue, threading, time, random, re, urllib.request, sys, ctypes, hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-VERSION="0.4.2"
+VERSION="0.5.0"
 REPO="alfiecoleman69420-ui/BrawlChaos"
 HOME=pathlib.Path(os.getenv("LOCALAPPDATA",str(pathlib.Path.home())))/"BrawlChaos"
 HOME.mkdir(exist_ok=True)
 FILE=HOME/"settings.json"
+LOBBY_KEYS={"Confirm legend / start": "c", "Open match settings":"x", "Open party manager":"v", "Toggle favorite":"i"}
+ACTIONS=["Change legend","Add CPU",*LOBBY_KEYS,"Remove CPU","Change CPU difficulty","Change map","Change game mode","Change stocks","Change teams","Jump","Light attack","Heavy attack","Dodge","Throw weapon","Taunt","Custom challenge","Custom input"]
 DEFAULT=[dict(enabled=True,event="Gift",match="Rose",count=1,action="Change legend",player=1,macro=""),dict(enabled=True,event="Like",match="",count=100,action="Add CPU",player=0,macro="")]
 try: config=json.loads(FILE.read_text())
 except Exception: config={"rules":DEFAULT,"presets":{},"username":"","repo":""}
@@ -17,12 +19,13 @@ def save():
     FILE.write_text(json.dumps(config,indent=2))
 def refresh():
     global snapshot
-    tree.delete(*tree.get_children()); snapshot=[]
+    selected=tree.selection(); tree.delete(*tree.get_children()); snapshot=[]
     for i,r in enumerate(config["rules"]):
         trigger=(r["event"]+" "+r["match"]).strip()
         target=("P"+str(r["player"])+" ") if r["player"] else ""
-        tree.insert("", "end",iid=str(i),values=("ON" if r["enabled"] else "OFF",trigger,r["count"],target+r["action"],progress.get(i,0), "Custom sequence" if r["macro"] else ("Lobby auto" if r["action"]=="Add CPU" or (r["action"]=="Change legend" and r["player"]==1) else "Needs setup")))
+        tree.insert("", "end",iid=str(i),values=("ON" if r["enabled"] else "OFF",trigger,r["count"],target+r["action"],progress.get(i,0), "Custom sequence" if r["macro"] else ("Lobby auto" if (r["action"] in LOBBY_KEYS and r["player"] in (0,1)) or r["action"]=="Add CPU" or (r["action"]=="Change legend" and r["player"]==1) else "Needs sequence")),tags=("enabled" if r["enabled"] else "disabled",))
         if r["enabled"]: snapshot.append({"trigger":trigger,"count":r["count"],"action":target+r["action"],"progress":progress.get(i,0)})
+    if selected and tree.exists(selected[0]): tree.selection_set(selected[0])
     display.config(state="normal"); display.delete("1.0","end")
     for r in snapshot: display.insert("end",f'{r["count"]} x {r["trigger"]}  →  {r["action"]}   ({r["progress"]}/{r["count"]})\n')
     display.config(state="disabled")
@@ -93,11 +96,11 @@ def edit(new=False):
     if not new and not selected: return
     idx=len(config["rules"]) if new else int(selected[0])
     r=dict(DEFAULT[0]) if new else dict(config["rules"][idx])
-    w=tk.Toplevel(root); w.title("Configure rule"); w.geometry("560x460"); w.transient(root)
+    w=tk.Toplevel(root); w.title("Configure rule"); w.geometry("600x590"); w.configure(bg="#101827"); w.transient(root)
     fields={}
-    for key,label,choices in [("event","Trigger type",["Gift","Like","Comment","Follow"]),("match","Gift name / exact comment (blank = any)",None),("count","Required amount",None),("action","Action label",["Change legend","Add CPU","Remove CPU","Change CPU difficulty","Change weapon","Custom challenge"]),("player","Target (0 = lobby)",list(map(str,range(9)))),("macro","Menu sequence: key:enter,wait:0.5,click:100:200",None)]:
+    for key,label,choices in [("event","Trigger type",["Gift","Like","Comment","Follow"]),("match","Gift name / exact comment (blank = any)",None),("count","Required amount",None),("action","Action label",ACTIONS),("player","Target (0 = lobby)",list(map(str,range(9)))),("macro","Menu sequence: key:enter,wait:0.5,click:100:200",None)]:
         ttk.Label(w,text=label).pack(anchor="w",padx=16,pady=(8,0)); v=tk.StringVar(value=str(r[key])); fields[key]=v
-        widget=ttk.Combobox(w,textvariable=v,values=choices) if choices else ttk.Entry(w,textvariable=v)
+        widget=ttk.Combobox(w,textvariable=v,values=choices,state="readonly") if choices else ttk.Entry(w,textvariable=v)
         widget.pack(fill="x",padx=16)
     enabled=tk.BooleanVar(value=r["enabled"]); ttk.Checkbutton(w,text="Enabled",variable=enabled).pack(anchor="w",padx=16,pady=8)
     def commit():
@@ -109,7 +112,8 @@ def edit(new=False):
         if new: config["rules"].append(item)
         else: config["rules"][idx]=item
         progress.clear(); save(); refresh(); w.destroy()
-    ttk.Button(w,text="Save rule",command=commit).pack(pady=8)
+    ttk.Label(w,text="Built-in lobby actions need calibration. Other actions require your own input sequence.",wraplength=550).pack(padx=16,pady=6)
+    ttk.Button(w,text="Save rule",command=commit,style="Accent.TButton").pack(pady=8)
 def parse_macro(s):
     out=[]
     for part in filter(None,(x.strip() for x in s.split(","))):
@@ -163,6 +167,10 @@ def auto_tick():
                         if r["action"]=="Change legend" and r["player"]==1:
                             x=random.choice([400,468,540,610,680,750,820,890,960]); click_game(x,205)
                             pending.pop(i); log("Legend selection sent: "+label); refresh(); break
+                        if r["action"] in LOBBY_KEYS and r["player"] in (0,1):
+                            import pyautogui as p
+                            key=LOBBY_KEYS[r["action"]]; p.keyDown(key); time.sleep(.25); p.keyUp(key)
+                            pending.pop(i); log("Lobby input sent: "+label); refresh(); break
                         if r["action"]=="Add CPU":
                             # Plus icons have a bright central cross and dark diagonal corners.
                             for y in (219,269,319,369):
@@ -188,12 +196,20 @@ def execute():
             for step in steps:
                 hwnd=ctypes.windll.user32.GetForegroundWindow(); buf=ctypes.create_unicode_buffer(256); ctypes.windll.user32.GetWindowTextW(hwnd,buf,256)
                 if "brawlhalla" not in buf.value.lower(): raise RuntimeError("Brawlhalla not focused; stopped")
-                if step[0]=="key": p.press(step[1])
+                if step[0]=="key":
+                    p.keyDown(step[1]); time.sleep(.15); p.keyUp(step[1])
                 elif step[0]=="click": p.click(step[1],step[2])
                 else: time.sleep(step[1])
             events.put(("status","Menu sequence sent: "+label+" (verify result in game)"))
         except Exception as e: events.put(("status","Sequence stopped: "+str(e)))
     pending.pop(i); refresh(); threading.Thread(target=run,daemon=True).start()
+def test_rule():
+    if not tree.selection(): return messagebox.showinfo("Test rule","Select a rule first.")
+    r=config["rules"][int(tree.selection()[0])]
+    if not r["enabled"]: return messagebox.showinfo("Test rule","Enable this rule before testing.")
+    if len(pending)>=500: return messagebox.showwarning("Queue full","Clear the queue before testing.")
+    pending.append(("TEST: "+r["action"]+(f" (P{r['player']})" if r["player"] else ""),dict(r)))
+    log("Manual rule test queued; event counters unchanged."); refresh(); tabs.select(test)
 def delete():
     if tree.selection(): config["rules"].pop(int(tree.selection()[0])); progress.clear(); save(); refresh()
 def preset_save():
@@ -231,46 +247,65 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self,*a): pass
 ctypes.windll.user32.SetProcessDPIAware()
 root=tk.Tk(); root.title("BrawlChaos | LIVE Controller "+VERSION); root.geometry("1180x790"); root.minsize(920,650); root.configure(bg="#111827")
-style=ttk.Style(); style.theme_use("clam"); style.configure(".",background="#151e30",foreground="#eef2ff",fieldbackground="#243049"); style.configure("TButton",padding=9,font=("Segoe UI",10,"bold")); style.map("TButton",background=[("active","#364b70")]); style.configure("TNotebook.Tab",padding=(18,10)); style.configure("Treeview.Heading",font=("Segoe UI",10,"bold"),background="#26354d"); style.configure("TLabel",font=("Segoe UI",10)); style.configure("Treeview",background="#151e30",fieldbackground="#151e30",foreground="white",rowheight=28); style.configure("TNotebook",background="#111827")
-header=ttk.Frame(root,padding=12); header.pack(fill="x")
-ttk.Label(header,text="BRAWLCHAOS  /  LIVE CONTROL",font=("Segoe UI",23,"bold"),foreground="#a7c9ff").pack(side="left")
-metrics=tk.StringVar(value=""); status=tk.StringVar(value="Offline test mode"); ttk.Label(header,textvariable=status).pack(side="right")
-summary=ttk.Frame(root,padding=(14,8)); summary.pack(fill="x",padx=12); ttk.Label(summary,textvariable=metrics,font=("Segoe UI",13,"bold"),foreground="#8ec5ff").pack(side="left"); ttk.Label(summary,text="OFFLINE COUCH PARTY  •  v"+VERSION).pack(side="right")
-bar=ttk.Frame(root,padding=10); bar.pack(fill="x")
+style=ttk.Style(); style.theme_use("clam")
+BG="#0b1020"; PANEL="#151e30"; BORDER="#27354d"; FG="#e8eef9"; MUTED="#93a4bd"; ACC="#6c5ce7"
+root.configure(bg=BG); root.geometry("1280x820")
+style.configure(".",background=BG,foreground=FG,fieldbackground=PANEL,font=("Segoe UI",10),bordercolor=BORDER,lightcolor=BORDER,darkcolor=BORDER)
+style.configure("TFrame",background=BG); style.configure("Panel.TFrame",background=PANEL)
+style.configure("TLabel",background=BG,foreground=FG); style.configure("Muted.TLabel",foreground=MUTED); style.configure("Title.TLabel",font=("Segoe UI",20,"bold"))
+style.configure("TButton",background=PANEL,foreground=FG,padding=(13,9),borderwidth=1,relief="flat"); style.map("TButton",background=[("active","#293751")],foreground=[("disabled","#64748b")])
+style.configure("Accent.TButton",background=ACC,foreground="white",borderwidth=0); style.map("Accent.TButton",background=[("active","#8174ed")])
+style.configure("TEntry",padding=8); style.configure("TCombobox",padding=7,arrowsize=15); style.map("TCombobox",fieldbackground=[("readonly",PANEL)],foreground=[("readonly",FG)])
+style.configure("TNotebook",background=BG,borderwidth=0); style.configure("TNotebook.Tab",background=PANEL,foreground=MUTED,padding=(22,12),borderwidth=0,font=("Segoe UI",11,"bold")); style.map("TNotebook.Tab",background=[("selected",ACC),("active","#27354d")],foreground=[("selected","white")])
+style.configure("Treeview",background=PANEL,fieldbackground=PANEL,foreground=FG,rowheight=46,borderwidth=0,font=("Segoe UI",11)); style.configure("Treeview.Heading",font=("Segoe UI",10,"bold"),background="#202b40",foreground=MUTED,padding=10,relief="flat"); style.map("Treeview",background=[("selected","#3c3675")],foreground=[("selected","white")])
+header=ttk.Frame(root,padding=(24,18)); header.pack(fill="x")
+brand=ttk.Frame(header); brand.pack(side="left"); ttk.Label(brand,text="BRAWL / CHAOS",font=("Segoe UI",25,"bold"),foreground="#b4aaff").pack(anchor="w"); ttk.Label(brand,text="CREATOR CONTROL STUDIO     /     OFFLINE COUCH PARTY",style="Muted.TLabel").pack(anchor="w")
+status=tk.StringVar(value="Offline test mode"); ttk.Label(header,textvariable=status,foreground="#7ee7b5",font=("Segoe UI",11,"bold")).pack(side="right")
+bar=ttk.Frame(root,padding=(24,4)); bar.pack(fill="x")
 username=tk.StringVar(value=config.get("username","")); repo=tk.StringVar(value=config.get("repo") or REPO)
-ttk.Label(bar,text="TikTok @").pack(side="left"); ttk.Entry(bar,textvariable=username,width=25).pack(side="left"); ttk.Button(bar,text="Connect LIVE",command=connect).pack(side="left"); ttk.Button(bar,text="Disconnect",command=disconnect).pack(side="left")
+ttk.Label(bar,text="TIKTOK LIVE  @",style="Muted.TLabel").pack(side="left"); ttk.Entry(bar,textvariable=username,width=24).pack(side="left",padx=8); ttk.Button(bar,text="Connect",command=connect,style="Accent.TButton").pack(side="left",padx=4); ttk.Button(bar,text="Disconnect",command=disconnect).pack(side="left")
 update_path=tk.StringVar(value="")
 def install_update():
     if not update_path.get(): return
     if messagebox.askyesno("Install update","Close this version and open the downloaded release?"):
         save(); os.startfile(update_path.get()); root.destroy()
-update_button=ttk.Button(bar,text="Install update",command=install_update,state="disabled"); update_button.pack(side="right")
-ttk.Button(bar,text="Check update",command=update).pack(side="right"); ttk.Entry(bar,textvariable=repo,width=25).pack(side="right"); ttk.Label(bar,text="GitHub repo").pack(side="right")
-tabs=ttk.Notebook(root); tabs.pack(fill="both",expand=True,padx=12,pady=8)
-rules=ttk.Frame(tabs,padding=12); test=ttk.Frame(tabs,padding=12); overlay=ttk.Frame(tabs,padding=12); tabs.add(rules,text="Rules & presets"); tabs.add(test,text="Test board & action queue"); tabs.add(overlay,text="Viewer display")
-tree=ttk.Treeview(rules,columns=("on","trigger","count","action","progress","setup"),show="headings",height=12)
-for k,w in zip(tree["columns"],[65,220,90,260,90,150]): tree.heading(k,text=k.title()); tree.column(k,width=w)
+update_button=ttk.Button(bar,text="Install update",command=install_update,state="disabled"); update_button.pack(side="right",padx=4)
+ttk.Button(bar,text="Check update",command=update).pack(side="right"); ttk.Label(bar,text="v"+VERSION,style="Muted.TLabel").pack(side="right",padx=12)
+metrics=tk.StringVar(value=""); summary=ttk.Frame(root,padding=(24,16)); summary.pack(fill="x"); ttk.Label(summary,textvariable=metrics,font=("Segoe UI",14,"bold"),foreground="#b4aaff").pack(side="left"); ttk.Label(summary,text="LOCAL AUTOMATION  /  SAFE LOBBY MODE",style="Muted.TLabel").pack(side="right")
+tabs=ttk.Notebook(root); tabs.pack(fill="both",expand=True,padx=24,pady=(0,18))
+rules=ttk.Frame(tabs,padding=16); test=ttk.Frame(tabs,padding=16); overlay=ttk.Frame(tabs,padding=16); tabs.add(rules,text="01  Rules & presets"); tabs.add(test,text="02  Test lab"); tabs.add(overlay,text="03  Stream overlay")
+ttk.Label(rules,text="Viewer interactions",style="Title.TLabel").pack(anchor="w"); ttk.Label(rules,text="Connect audience events to game actions. Select any rule to edit or test it.",style="Muted.TLabel").pack(anchor="w",pady=(2,14))
+buttons=ttk.Frame(rules); buttons.pack(fill="x",pady=(0,10))
+for label,cmd in [("+ New rule",lambda:edit(True)),("Test selected",test_rule),("Edit rule",edit),("Delete",delete)]: ttk.Button(buttons,text=label,command=cmd,style="Accent.TButton" if label in ("+ New rule","Test selected") else "TButton").pack(side="left",padx=(0,6))
+preset=tk.StringVar(); config["presets"].setdefault("Solo chaos",[dict(x) for x in DEFAULT]); config["presets"].setdefault("Duo chaos",[dict(DEFAULT[0]),dict(DEFAULT[0],match="Heart",player=2),dict(DEFAULT[1])])
+ttk.Button(buttons,text="Load",command=preset_load).pack(side="right"); ttk.Button(buttons,text="Save preset",command=preset_save).pack(side="right",padx=4); presets=ttk.Combobox(buttons,textvariable=preset,values=list(config["presets"]),state="readonly",width=15); presets.pack(side="right",padx=4)
+tree=ttk.Treeview(rules,columns=("on","trigger","count","action","progress","setup"),show="headings",height=8)
+for k,w in zip(tree["columns"],[65,190,75,260,80,145]): tree.heading(k,text=k.title()); tree.column(k,width=w,minwidth=55)
+tree.tag_configure("enabled",foreground="#e8eef9"); tree.tag_configure("disabled",foreground="#73829c")
 tree.pack(fill="both",expand=True); tree.bind("<Double-1>",lambda e:edit())
-buttons=ttk.Frame(rules); buttons.pack(fill="x",pady=10)
-for label,cmd in [("Add rule",lambda:edit(True)),("Edit rule",edit),("Delete rule",delete),("Save preset",preset_save),("Load preset",preset_load)]: ttk.Button(buttons,text=label,command=cmd).pack(side="left",padx=2)
-config["presets"].setdefault("Solo chaos",[dict(x) for x in DEFAULT]); config["presets"].setdefault("Duo chaos",[dict(DEFAULT[0]),dict(DEFAULT[0],match="Heart",player=2),dict(DEFAULT[1])]); preset=tk.StringVar(); presets=ttk.Combobox(buttons,textvariable=preset,values=list(config["presets"]),state="readonly",width=18); presets.pack(side="left")
-ttk.Label(rules,text="Built-in P1 legend / Add CPU: arm in the offline lobby. Other actions require a custom menu sequence.").pack(anchor="w")
+ttk.Label(rules,text="LOBBY AUTO = built-in input  •  NEEDS SEQUENCE = configure your own inputs  •  No game memory modifications",style="Muted.TLabel").pack(anchor="w",pady=(12,0))
+ttk.Label(test,text="Test lab",style="Title.TLabel").pack(anchor="w"); ttk.Label(test,text="Fire simulated viewer events or queue an individual rule from the dashboard.",style="Muted.TLabel").pack(anchor="w",pady=(2,12))
 testbar=ttk.Frame(test); testbar.pack(fill="x")
 kind=tk.StringVar(value="Gift"); match=tk.StringVar(value="Rose"); amount=tk.StringVar(value="1")
-ttk.Combobox(testbar,textvariable=kind,values=["Gift","Like","Comment","Follow"],width=12,state="readonly").pack(side="left"); ttk.Entry(testbar,textvariable=match,width=20).pack(side="left"); ttk.Entry(testbar,textvariable=amount,width=10).pack(side="left")
+for label,var,opts,width in [("EVENT",kind,["Gift","Like","Comment","Follow"],12),("MATCH",match,None,18),("AMOUNT",amount,None,8)]:
+    f=ttk.Frame(testbar); f.pack(side="left",padx=(0,8)); ttk.Label(f,text=label,style="Muted.TLabel").pack(anchor="w"); (ttk.Combobox(f,textvariable=var,values=opts,width=width,state="readonly") if opts else ttk.Entry(f,textvariable=var,width=width)).pack()
 def simulate():
     try: ingest(kind.get(),match.get(),int(amount.get()),"TEST")
     except ValueError: messagebox.showerror("Test","Enter a number")
-ttk.Button(testbar,text="Simulate event",command=simulate).pack(side="left")
-for label,k,m,n in [("+100 likes","Like","",100),("Rose","Gift","Rose",1),("Follow","Follow","",1)]: ttk.Button(testbar,text=label,command=lambda k=k,m=m,n=n:ingest(k,m,n,"TEST")).pack(side="left")
-ttk.Label(test,text="Pending actions (select one to apply)").pack(anchor="w",pady=8)
-jobs=tk.Listbox(test,bg="#243049",fg="white",height=10); jobs.pack(fill="both",expand=True)
-ttk.Button(test,text="Apply selected in offline game menu",command=execute).pack(pady=5)
-controls=ttk.Frame(test); controls.pack(fill="x",pady=5)
-ttk.Button(controls,text="Arm offline lobby",command=arm).pack(side="left"); ttk.Button(controls,text="Disarm",command=disarm).pack(side="left"); ttk.Button(controls,text="Clear queue",command=lambda:(pending.clear(),refresh())).pack(side="right")
-logs=tk.Text(test,bg="#182235",fg="white",height=7); logs.pack(fill="both",expand=True,pady=8)
-ttk.Label(overlay,text="Enabled rules only • OBS browser source: http://127.0.0.1:8765",font=("Segoe UI",13)).pack(anchor="w")
-display=tk.Text(overlay,bg="#151e30",fg="white",font=("Segoe UI",18),height=15); display.pack(fill="both",expand=True,pady=12)
+ttk.Button(testbar,text="Simulate event",command=simulate,style="Accent.TButton").pack(side="left",anchor="s",padx=5)
+for label,k,m,n in [("+100 likes","Like","",100),("Rose","Gift","Rose",1),("Follow","Follow","",1)]: ttk.Button(testbar,text=label,command=lambda k=k,m=m,n=n:ingest(k,m,n,"TEST")).pack(side="left",anchor="s",padx=3)
+controls=ttk.Frame(test); controls.pack(fill="x",pady=(16,8))
+ttk.Label(controls,text="ACTION QUEUE",font=("Segoe UI",11,"bold")).pack(side="left")
+ttk.Button(controls,text="Arm lobby",command=arm,style="Accent.TButton").pack(side="right"); ttk.Button(controls,text="Disarm",command=disarm).pack(side="right",padx=4); ttk.Button(controls,text="Clear queue",command=lambda:(pending.clear(),refresh())).pack(side="right")
+jobs=tk.Listbox(test,bg=PANEL,fg=FG,selectbackground="#3c3675",height=5,relief="flat",highlightthickness=0,font=("Segoe UI",11)); jobs.pack(fill="both",expand=True)
+ttk.Button(test,text="Run selected custom sequence",command=execute).pack(anchor="e",pady=6)
+ttk.Label(test,text="ACTIVITY LOG",style="Muted.TLabel").pack(anchor="w")
+logs=tk.Text(test,bg=PANEL,fg="#a7bddc",height=6,relief="flat",highlightthickness=0,font=("Consolas",10)); logs.pack(fill="both",expand=True,pady=6)
+ttk.Label(overlay,text="Live viewer display",style="Title.TLabel").pack(anchor="w"); ttk.Label(overlay,text="Add this URL as an OBS browser source. Only enabled rules appear.",style="Muted.TLabel").pack(anchor="w",pady=6)
+def copy_overlay():
+    root.clipboard_clear(); root.clipboard_append("http://127.0.0.1:8765"); status.set("Overlay URL copied")
+ttk.Button(overlay,text="Copy OBS URL  •  localhost:8765",command=copy_overlay,style="Accent.TButton").pack(anchor="w",pady=8)
+display=tk.Text(overlay,bg=PANEL,fg=FG,font=("Segoe UI",19,"bold"),height=12,relief="flat",padx=22,pady=22,highlightthickness=0); display.pack(fill="both",expand=True,pady=12)
 try: server=ThreadingHTTPServer(("127.0.0.1",8765),Handler); threading.Thread(target=server.serve_forever,daemon=True).start()
 except OSError: log("Overlay port unavailable")
 refresh(); pump(); root.after(1100,auto_tick)
@@ -281,7 +316,10 @@ if "--self-test" in sys.argv:
     ingest("Like","",1,"TEST"); assert len(pending)==1
     ingest("Gift","Rose",3,"TEST"); assert len(pending)==4
     config["rules"][0]["enabled"]=False; refresh(); assert len(snapshot)==1
-    print("PASS: thresholds, gifts, queue and disabled display"); root.destroy()
+    tree.selection_set("1"); test_rule(); assert len(pending)==5 and progress[1]==0
+    assert tabs.select()==str(test)
+    assert len(ACTIONS)>=20 and len(LOBBY_KEYS)==4
+    print("PASS: thresholds, gifts, queue, disabled display, individual test and action catalog"); root.destroy()
 else:
     if repo.get(): root.after(1500,update)
     root.mainloop()
